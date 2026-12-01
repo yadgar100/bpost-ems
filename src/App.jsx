@@ -1952,6 +1952,7 @@ import React, { useState, useEffect } from 'react';
             const [showAdminManager, setShowAdminManager] = useState(false);
             const [showManualEntry, setShowManualEntry] = useState(false);
             const [showEmployeeManager, setShowEmployeeManager] = useState(false);
+            const empMgrStoreRef = React.useRef({}); // keeps Employee Management work across page-data refreshes
             const [showReportGenerator, setShowReportGenerator] = useState(false);
             const [reportGenState, setReportGenState] = useState({ startDate: (() => { const d=new Date(); d.setDate(d.getDate()-7); return d.toISOString().split('T')[0]; })(), endDate: new Date().toISOString().split('T')[0], selectedDepartment:'all', selectedEmployee:'all', selectedBranch:'all', selectedCountry:'all', reportType:'summary', generatedReport:null, expandedEmp:null });
             const [showFinancialManager, setShowFinancialManager] = useState(false);
@@ -2183,8 +2184,8 @@ import React, { useState, useEffect } from 'react';
             useEffect(() => {
                 const handleVisibilityChange = () => {
                   // Don't refresh (which re-renders and would close an open form) while the
-                  // employee is filling in a collection or expense.
-                  if (showAgentCollectionForm || showExpenseForm) return;
+                  // employee is filling in a collection or expense, or an administrator has Employee Management open.
+                  if (showAgentCollectionForm || showExpenseForm || showEmployeeManager) return;
                   if (document.visibilityState === 'visible' && currentUser) {
                    loadTimesheetsFromAPI();
                    loadAdjustmentsFromAPI();
@@ -2193,21 +2194,21 @@ import React, { useState, useEffect } from 'react';
                 };
                 document.addEventListener('visibilitychange', handleVisibilityChange);
                 return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-            }, [currentUser, showAgentCollectionForm, showExpenseForm]);
+            }, [currentUser, showAgentCollectionForm, showExpenseForm, showEmployeeManager]);
 
             // Auto-refresh timesheets every 60s so Currently Working stays live
             useEffect(() => {
                 if (!currentUser) return;
                 const interval = setInterval(() => {
                   // Skip the refresh while an employee form is open so it isn't remounted/closed.
-                  if (showAgentCollectionForm || showExpenseForm) return;
+                  if (showAgentCollectionForm || showExpenseForm || showEmployeeManager) return;
                   if (document.visibilityState === 'visible') {
                    loadTimesheetsFromAPI();
                    loadIraqPaymentsFromAPI();
                   }
                 }, 60000);
                 return () => clearInterval(interval);
-            }, [currentUser, showAgentCollectionForm, showExpenseForm]);
+            }, [currentUser, showAgentCollectionForm, showExpenseForm, showEmployeeManager]);
 
             const [manualEntryData, setManualEntryData] = useState({
                 employeeId: '',
@@ -8195,22 +8196,58 @@ import React, { useState, useEffect } from 'react';
                 );
             };
 
-            const EmployeeManager = ({ onClose, visibleEmployees: visEmp }) => {
-                const [activeTab, setActiveTab] = useState('list');
-                const [resetPasswordFor, setResetPasswordFor] = useState(null);
-                const [newEmployeeData, setNewEmployeeData] = useState({
-                  firstName: '',
-                  lastName: '',
-                  email: '',
-                  department: '',
-                  position: '',
-                  password: '',
-                  hourlyRate: '0.00',
-                  country: '',
-                  currency: 'GBP'
-                });
-                const [editingEmployee, setEditingEmployee] = useState(null);
-                const [editData, setEditData] = useState(null);
+            // Country list used by the Employee Management forms (a drop-down instead of free typing)
+            const EMPLOYEE_COUNTRIES = ['United Kingdom', 'Iraq', 'United States', 'Germany', 'France', 'Netherlands', 'Belgium', 'Turkey', 'UAE', 'Other'];
+            const EmployeeCountrySelect = ({ value, onChange, className }) => {
+                const v = value || '';
+                const list = (v && EMPLOYEE_COUNTRIES.indexOf(v) === -1) ? EMPLOYEE_COUNTRIES.concat([v]) : EMPLOYEE_COUNTRIES;
+                return (
+                  <select value={v} onChange={(e) => onChange(e.target.value)} className={className}>
+                   <option value="">Select country…</option>
+                   {list.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                );
+            };
+
+            const EmployeeManager = ({ onClose, visibleEmployees: visEmp, store: storeProp }) => {
+                // This component is re-created whenever the page refreshes its data (every minute, or when the tab
+                // becomes visible again), which used to wipe whatever was being typed. Everything entered here is
+                // therefore kept in a store owned by the parent and restored after such a refresh. The new-employee
+                // draft is also kept in this browser (without the password) so it survives a full page reload.
+                const store = storeProp || {};
+                const NEW_EMP_DRAFT_KEY = 'bpost_new_employee_draft';
+                const emptyNewEmployee = { firstName: '', lastName: '', email: '', department: '', position: '', password: '', hourlyRate: '0.00', country: '', currency: 'GBP' };
+                const loadNewEmpDraft = function() {
+                  if (store.newEmployeeData) return store.newEmployeeData;
+                  try { const raw = localStorage.getItem(NEW_EMP_DRAFT_KEY); if (raw) return Object.assign({}, emptyNewEmployee, JSON.parse(raw), { password: '' }); } catch (e) {}
+                  return emptyNewEmployee;
+                };
+                const [activeTab, setActiveTabL] = useState(store.activeTab || 'list');
+                const setActiveTab = function(v) { store.activeTab = v; setActiveTabL(v); };
+                const [resetPasswordFor, setResetPasswordForL] = useState(store.resetPasswordFor || null);
+                const setResetPasswordFor = function(v) { store.resetPasswordFor = v; setResetPasswordForL(v); };
+                const [newEmployeeData, setNewEmployeeDataL] = useState(loadNewEmpDraft);
+                const setNewEmployeeData = function(v) {
+                  store.newEmployeeData = v; setNewEmployeeDataL(v);
+                  try {
+                   const hasAny = v && (v.firstName || v.lastName || v.email || v.department || v.position || v.country);
+                   if (hasAny) localStorage.setItem(NEW_EMP_DRAFT_KEY, JSON.stringify(Object.assign({}, v, { password: '' })));
+                   else localStorage.removeItem(NEW_EMP_DRAFT_KEY);
+                  } catch (e) {}
+                };
+                const [editingEmployee, setEditingEmployeeL] = useState(store.editingEmployee || null);
+                const setEditingEmployee = function(v) { store.editingEmployee = v; setEditingEmployeeL(v); };
+                const [editData, setEditDataL] = useState(store.editData || null);
+                const setEditData = function(v) { store.editData = v; setEditDataL(v); };
+                const closePanel = function() { store.editingEmployee = null; store.editData = null; store.scrolled = false; onClose(); };
+                // Bring the panel into view the first time it opens (not after a refresh-driven remount)
+                React.useEffect(function() {
+                  if (!store.scrolled) {
+                   store.scrolled = true;
+                   const el = document.getElementById('employee-manager-panel');
+                   if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }
+                }, []);
 
                 const nonAdminEmployees = (visEmp || employees).filter(emp => !emp.isAdmin);
 
@@ -8295,14 +8332,14 @@ import React, { useState, useEffect } from 'react';
                 };
 
                 return (
-                  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 overflow-y-auto">
-                   <div className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl my-8">
+                  <div id="employee-manager-panel" className="mb-8">
+                   <div className="bg-white rounded-xl shadow-lg border-2 border-indigo-200 w-full">
                   <div className="p-6 border-b border-gray-200 flex justify-between items-center">
                    <h2 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
                   <UserCog className="w-7 h-7 text-indigo-600" />
                   Employee Management
                    </h2>
-                   <button onClick={onClose} className="text-gray-500 hover:text-gray-700">
+                   <button onClick={closePanel} title="Close" className="text-gray-500 hover:text-gray-700">
                   <X className="w-6 h-6" />
                    </button>
                   </div>
@@ -8462,12 +8499,10 @@ import React, { useState, useEffect } from 'react';
                   <div className="grid grid-cols-2 gap-3">
                    <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-1">Country</label>
-                  <input
-                   type="text"
+                  <EmployeeCountrySelect
                    value={editData.country || ''}
-                   onChange={(e) => setEditData({...editData, country: e.target.value})}
-                   className="w-full px-3 py-2 border border-gray-300 rounded-lg"
-                   placeholder="e.g. United Kingdom"
+                   onChange={(c) => setEditData({...editData, country: c})}
+                   className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white"
                   />
                    </div>
                    <div>
@@ -8790,12 +8825,10 @@ import React, { useState, useEffect } from 'react';
                   <div className="grid grid-cols-2 gap-4">
                    <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">Country</label>
-                  <input
-                   type="text"
+                  <EmployeeCountrySelect
                    value={newEmployeeData.country}
-                   onChange={(e) => setNewEmployeeData({...newEmployeeData, country: e.target.value})}
-                   className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
-                   placeholder="e.g. United Kingdom"
+                   onChange={(c) => { const cur = getCurrencyForCountry(c); setNewEmployeeData({...newEmployeeData, country: c, currency: cur && ['GBP','USD','EUR','IQD'].indexOf(cur) !== -1 ? cur : newEmployeeData.currency}); }}
+                   className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 bg-white"
                   />
                    </div>
                    <div>
@@ -13961,10 +13994,6 @@ import React, { useState, useEffect } from 'react';
                   <ManualTimesheetEntry onClose={() => setShowManualEntry(false)} visibleEmployees={visibleEmployees} />
                    )}
 
-                   {showEmployeeManager && (
-                  <EmployeeManager onClose={() => setShowEmployeeManager(false)} visibleEmployees={visibleEmployees} />
-                   )}
-
                    {showReportGenerator && (
                   <ReportGenerator onClose={() => setShowReportGenerator(false)} visibleEmployees={visibleEmployees} persistedState={reportGenState} onStateChange={setReportGenState} />
                    )}
@@ -14300,6 +14329,10 @@ import React, { useState, useEffect } from 'react';
                   </div>
                    </div>
                   </div>
+
+                  {showEmployeeManager && (
+                   <EmployeeManager onClose={() => setShowEmployeeManager(false)} visibleEmployees={visibleEmployees} store={empMgrStoreRef.current} />
+                  )}
 
                   <div className="bg-white rounded-xl shadow mb-8">
                    <div className="p-6 border-b border-gray-200 flex justify-between items-center gap-4 flex-wrap">
